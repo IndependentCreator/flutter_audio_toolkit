@@ -41,14 +41,23 @@ class FlutterAudioToolkit {
     return FlutterAudioToolkitPlatform.instance.getPlatformVersion();
   }
 
-  /// Converts an audio file to M4A format with AAC codec
+  /// Converts an audio file to the specified format
   ///
-  /// [inputPath] - Path to the input audio file (mp3, wav, ogg)
+  /// [inputPath] - Path to the input audio file (mp3, m4a, mp4, wav, ogg)
   /// [outputPath] - Path where the converted file will be saved
-  /// [format] - Target audio format (M4A recommended for universal compatibility)
-  /// [bitRate] - Target bit rate in kbps (default: 128)
+  /// [format] - Target audio format:
+  ///   - AudioFormat.m4a: AAC codec in M4A container (recommended, compressed)
+  ///   - AudioFormat.wav: Linear PCM 16-bit mono WAV (lossless, larger files)
+  ///   - AudioFormat.copy: Keep original format where possible
+  /// [bitRate] - Target bit rate in kbps (default: 128) - ignored for WAV
   /// [sampleRate] - Target sample rate in Hz (default: 44100)
   /// [onProgress] - Optional callback for conversion progress
+  ///
+  /// For WAV format:
+  /// - Output is always MONO (stereo inputs are downmixed)
+  /// - Uses Linear PCM, 16-bit signed little-endian
+  /// - Sample rate is configurable via sampleRate parameter
+  /// - BitRate parameter is ignored (WAV is lossless)
   ///
   /// M4A format with AAC codec provides optimal cross-platform compatibility
   /// and high-quality audio with excellent compression.

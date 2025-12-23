@@ -17,6 +17,11 @@ class AudioService {
       pathWithoutExtension = outputPath.substring(0, lastDotIndex);
     }
 
+    // Handle WAV format
+    if (format == AudioFormat.wav) {
+      return '$pathWithoutExtension.wav';
+    }
+
     // Always use M4A format for conversion (AAC codec in M4A container)
     // This ensures universal playback support across all devices and players
     if (format == AudioFormat.m4a) {

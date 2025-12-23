@@ -14,6 +14,19 @@ enum AudioFormat {
   /// - Supports advanced audio features (surround sound, etc.)
   m4a,
 
+  /// WAV format (.wav file) - Linear PCM 16-bit mono
+  ///
+  /// - Standard RIFF/WAV container format
+  /// - Linear PCM, 16-bit signed little-endian (PCM_s16le)
+  /// - Always outputs MONO (1 channel) - stereo is downmixed
+  /// - Lossless audio quality (no compression)
+  /// - Larger file sizes than M4A (no compression)
+  /// - Universal compatibility across all platforms
+  /// - Ideal for audio processing and analysis workflows
+  /// - Sample rate configurable via sampleRate parameter
+  /// - Note: bitRate parameter is ignored for WAV (lossless format)
+  wav,
+
   /// Keep original format (copy mode)
   ///
   /// - Preserves original quality without re-encoding when possible

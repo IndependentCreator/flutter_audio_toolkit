@@ -31,11 +31,12 @@ dependencies:
   
   # Audio playback capability
   audioplayers: ^6.0.0
-    # Additional dependencies for the example app
+  # Additional dependencies for the example app
   file_picker: ^10.2.0
   path_provider: ^2.1.4
   permission_handler: ^12.0.1
   provider: ^6.1.2
+  args: ^2.4.2
 
 dev_dependencies:
   integration_test:

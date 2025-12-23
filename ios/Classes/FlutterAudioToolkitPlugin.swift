@@ -18,38 +18,67 @@ public class FlutterAudioToolkitPlugin: NSObject, FlutterPlugin {
     }
     
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
+        NSLog("[FlutterAudioToolkit] Method called: \(call.method)")
+
         switch call.method {
         case "getPlatformVersion":
+            NSLog("[FlutterAudioToolkit] Handling getPlatformVersion")
             result("iOS " + UIDevice.current.systemVersion)
         case "convertAudio":
+            NSLog("[FlutterAudioToolkit] Handling convertAudio")
             handleConvertAudio(call: call, result: result)
         case "extractWaveform":
+            NSLog("[FlutterAudioToolkit] Handling extractWaveform")
             handleExtractWaveform(call: call, result: result)
         case "isFormatSupported":
+            NSLog("[FlutterAudioToolkit] Handling isFormatSupported")
             handleIsFormatSupported(call: call, result: result)
         case "getAudioInfo":
+            NSLog("[FlutterAudioToolkit] Handling getAudioInfo")
             handleGetAudioInfo(call: call, result: result)
         case "trimAudio":
+            NSLog("[FlutterAudioToolkit] Handling trimAudio")
             handleTrimAudio(call: call, result: result)
         default:
+            NSLog("[FlutterAudioToolkit] Unknown method: \(call.method)")
             result(FlutterMethodNotImplemented)
         }
     }
     
     private func handleConvertAudio(call: FlutterMethodCall, result: @escaping FlutterResult) {
+        NSLog("[AudioConversion] handleConvertAudio called")
+
         guard let args = call.arguments as? [String: Any],
               let inputPath = args["inputPath"] as? String,
               let outputPath = args["outputPath"] as? String,
               let format = args["format"] as? String else {
+            NSLog("[AudioConversion] ERROR: Missing required arguments")
             result(FlutterError(code: "INVALID_ARGUMENTS", message: "Missing required arguments", details: nil))
             return
         }
-        
+
         let bitRateKbps = args["bitRate"] as? Int ?? 128 // Received in kbps from Dart
         let bitRate = bitRateKbps * 1000 // Convert to bps for iOS audio processing
         let sampleRate = args["sampleRate"] as? Int ?? 44100
-        
+
+        NSLog("[AudioConversion] Parameters received:")
+        NSLog("[AudioConversion]   - inputPath: \(inputPath)")
+        NSLog("[AudioConversion]   - outputPath: \(outputPath)")
+        NSLog("[AudioConversion]   - format: \(format)")
+        NSLog("[AudioConversion]   - bitRate: \(bitRate) bps (\(bitRateKbps) kbps)")
+        NSLog("[AudioConversion]   - sampleRate: \(sampleRate) Hz")
+
+        // Verify input file exists
+        let fileExists = FileManager.default.fileExists(atPath: inputPath)
+        NSLog("[AudioConversion] Input file exists: \(fileExists)")
+        if !fileExists {
+            NSLog("[AudioConversion] ERROR: Input file does not exist at path: \(inputPath)")
+            result(FlutterError(code: "INVALID_ARGUMENTS", message: "Input file does not exist", details: inputPath))
+            return
+        }
+
         DispatchQueue.global(qos: .userInitiated).async {
+            NSLog("[AudioConversion] Starting conversion on background queue")
             do {
                 let conversionResult = try self.convertAudioFile(
                     inputPath: inputPath,
@@ -58,10 +87,17 @@ public class FlutterAudioToolkitPlugin: NSObject, FlutterPlugin {
                     bitRate: bitRate,
                     sampleRate: sampleRate
                 )
+                NSLog("[AudioConversion] Conversion completed successfully")
                 DispatchQueue.main.async {
                     result(conversionResult)
                 }
             } catch {
+                NSLog("[AudioConversion] ERROR: Conversion failed with error: \(error)")
+                NSLog("[AudioConversion] ERROR: Error description: \(error.localizedDescription)")
+                if let nsError = error as NSError? {
+                    NSLog("[AudioConversion] ERROR: Domain: \(nsError.domain), Code: \(nsError.code)")
+                    NSLog("[AudioConversion] ERROR: UserInfo: \(nsError.userInfo)")
+                }
                 DispatchQueue.main.async {
                     result(FlutterError(code: "CONVERSION_ERROR", message: error.localizedDescription, details: nil))
                 }
@@ -163,9 +199,27 @@ public class FlutterAudioToolkitPlugin: NSObject, FlutterPlugin {
     
     /// Configure audio session for optimal audio processing
     func configureAudioSession() throws {
+        NSLog("[AudioSession] Configuring audio session")
         let audioSession = AVAudioSession.sharedInstance()
-        try audioSession.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
-        try audioSession.setActive(true)
+        NSLog("[AudioSession] Got shared audio session instance")
+
+        do {
+            NSLog("[AudioSession] Setting category to playAndRecord with default mode")
+            try audioSession.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+            NSLog("[AudioSession] Category set successfully")
+        } catch {
+            NSLog("[AudioSession] ERROR: Failed to set category: \(error)")
+            throw error
+        }
+
+        do {
+            NSLog("[AudioSession] Activating audio session")
+            try audioSession.setActive(true)
+            NSLog("[AudioSession] Audio session activated successfully")
+        } catch {
+            NSLog("[AudioSession] ERROR: Failed to activate audio session: \(error)")
+            throw error
+        }
     }
     
    
@@ -239,12 +293,33 @@ public class FlutterAudioToolkitPlugin: NSObject, FlutterPlugin {
     }
     
     private func convertAudioFile(inputPath: String, outputPath: String, format: String, bitRate: Int, sampleRate: Int) throws -> [String: Any] {
+        NSLog("[AudioConversion] convertAudioFile started")
+        NSLog("[AudioConversion]   - format: \(format)")
+
         let inputURL = URL(fileURLWithPath: inputPath)
         let outputURL = URL(fileURLWithPath: outputPath)
-        
+
+        NSLog("[AudioConversion] Input URL: \(inputURL)")
+        NSLog("[AudioConversion] Output URL: \(outputURL)")
+
         // Ensure output directory exists
-        try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        
+        NSLog("[AudioConversion] Creating output directory if needed")
+        do {
+            try FileManager.default.createDirectory(at: outputURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            NSLog("[AudioConversion] Output directory created/verified")
+        } catch {
+            NSLog("[AudioConversion] ERROR: Failed to create output directory: \(error)")
+            throw error
+        }
+
+        // Handle WAV format with custom conversion for precise control
+        if format.lowercased() == "wav" {
+            NSLog("[AudioConversion] Detected WAV format - using convertToWav")
+            return try convertToWav(inputURL: inputURL, outputURL: outputURL, sampleRate: sampleRate)
+        }
+
+        NSLog("[AudioConversion] Using standard conversion (non-WAV)")
+
         let asset = AVAsset(url: inputURL)
         
         // Get audio track
@@ -331,7 +406,329 @@ public class FlutterAudioToolkitPlugin: NSObject, FlutterPlugin {
             "sampleRate": sampleRate
         ]
     }
-    
+
+    /**
+     * Converts audio to WAV format with mono PCM output
+     */
+    private func convertToWav(inputURL: URL, outputURL: URL, sampleRate: Int) throws -> [String: Any] {
+        NSLog("[WAVConversion] convertToWav started")
+        NSLog("[WAVConversion]   - inputURL: \(inputURL)")
+        NSLog("[WAVConversion]   - outputURL: \(outputURL)")
+        NSLog("[WAVConversion]   - sampleRate: \(sampleRate)")
+
+        NSLog("[WAVConversion] Creating AVAsset from input URL")
+        let asset = AVAsset(url: inputURL)
+        NSLog("[WAVConversion] AVAsset created successfully")
+
+        NSLog("[WAVConversion] Retrieving audio tracks")
+        let audioTracks = asset.tracks(withMediaType: .audio)
+        NSLog("[WAVConversion] Found \(audioTracks.count) audio track(s)")
+
+        guard let audioTrack = audioTracks.first else {
+            NSLog("[WAVConversion] ERROR: No audio track found")
+            throw NSError(domain: "AudioConverter", code: 1, userInfo: [NSLocalizedDescriptionKey: "No audio track found"])
+        }
+        NSLog("[WAVConversion] Audio track retrieved successfully")
+
+        // Get track info for logging
+        if let formatDescriptions = audioTrack.formatDescriptions as? [CMFormatDescription], let formatDesc = formatDescriptions.first {
+            if let basicDescription = CMAudioFormatDescriptionGetStreamBasicDescription(formatDesc) {
+                NSLog("[WAVConversion] Input audio format:")
+                NSLog("[WAVConversion]   - Sample rate: \(basicDescription.pointee.mSampleRate)")
+                NSLog("[WAVConversion]   - Channels: \(basicDescription.pointee.mChannelsPerFrame)")
+                NSLog("[WAVConversion]   - Format ID: \(basicDescription.pointee.mFormatID)")
+            }
+        }
+
+        // Configure audio session
+        NSLog("[WAVConversion] Configuring audio session")
+        do {
+            try configureAudioSession()
+            NSLog("[WAVConversion] Audio session configured successfully")
+        } catch {
+            NSLog("[WAVConversion] ERROR: Failed to configure audio session: \(error)")
+            throw error
+        }
+
+        // Remove existing output file if present
+        if FileManager.default.fileExists(atPath: outputURL.path) {
+            NSLog("[WAVConversion] Output file already exists, removing it")
+            do {
+                try FileManager.default.removeItem(at: outputURL)
+                NSLog("[WAVConversion] Existing output file removed")
+            } catch {
+                NSLog("[WAVConversion] ERROR: Failed to remove existing output file: \(error)")
+                throw error
+            }
+        }
+
+        // Setup reader
+        NSLog("[WAVConversion] Creating AVAssetReader")
+        let assetReader: AVAssetReader
+        do {
+            assetReader = try AVAssetReader(asset: asset)
+            NSLog("[WAVConversion] AVAssetReader created successfully")
+        } catch {
+            NSLog("[WAVConversion] ERROR: Failed to create AVAssetReader: \(error)")
+            throw error
+        }
+
+        // Configure reader output - request PCM samples
+        NSLog("[WAVConversion] Configuring reader output settings")
+        let readerOutputSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false, // Little-endian
+            AVLinearPCMIsNonInterleaved: false, // Interleaved
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 1 // MONO output
+        ]
+        NSLog("[WAVConversion] Reader output settings: \(readerOutputSettings)")
+
+        NSLog("[WAVConversion] Creating AVAssetReaderTrackOutput")
+        let readerOutput = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: readerOutputSettings)
+        NSLog("[WAVConversion] AVAssetReaderTrackOutput created")
+
+        NSLog("[WAVConversion] Adding reader output to asset reader")
+        assetReader.add(readerOutput)
+        NSLog("[WAVConversion] Reader output added successfully")
+
+        // Setup writer
+        NSLog("[WAVConversion] Creating AVAssetWriter")
+        let assetWriter: AVAssetWriter
+        do {
+            assetWriter = try AVAssetWriter(outputURL: outputURL, fileType: .wav)
+            NSLog("[WAVConversion] AVAssetWriter created successfully")
+        } catch {
+            NSLog("[WAVConversion] ERROR: Failed to create AVAssetWriter: \(error)")
+            throw error
+        }
+
+        // Configure writer input - specify exact WAV format
+        NSLog("[WAVConversion] Configuring writer input settings")
+        let writerInputSettings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false, // Little-endian
+            AVLinearPCMIsNonInterleaved: false, // Interleaved
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: 1 // MONO
+        ]
+        NSLog("[WAVConversion] Writer input settings: \(writerInputSettings)")
+
+        NSLog("[WAVConversion] Creating AVAssetWriterInput")
+        let writerInput = AVAssetWriterInput(mediaType: .audio, outputSettings: writerInputSettings)
+        writerInput.expectsMediaDataInRealTime = false
+        NSLog("[WAVConversion] AVAssetWriterInput created")
+
+        NSLog("[WAVConversion] Adding writer input to asset writer")
+        assetWriter.add(writerInput)
+        NSLog("[WAVConversion] Writer input added successfully")
+
+        // Start reading and writing
+        NSLog("[WAVConversion] Starting asset reader")
+        let readerStarted = assetReader.startReading()
+        NSLog("[WAVConversion] Asset reader start result: \(readerStarted), status: \(assetReader.status.rawValue)")
+        if !readerStarted {
+            if let error = assetReader.error {
+                NSLog("[WAVConversion] ERROR: Failed to start asset reader: \(error)")
+                throw error
+            } else {
+                NSLog("[WAVConversion] ERROR: Failed to start asset reader with unknown error")
+                throw NSError(domain: "AudioConverter", code: 10, userInfo: [NSLocalizedDescriptionKey: "Failed to start asset reader"])
+            }
+        }
+
+        NSLog("[WAVConversion] Starting asset writer")
+        let writerStarted = assetWriter.startWriting()
+        NSLog("[WAVConversion] Asset writer start result: \(writerStarted), status: \(assetWriter.status.rawValue)")
+        if !writerStarted {
+            if let error = assetWriter.error {
+                NSLog("[WAVConversion] ERROR: Failed to start asset writer: \(error)")
+                assetReader.cancelReading()
+                throw error
+            } else {
+                NSLog("[WAVConversion] ERROR: Failed to start asset writer with unknown error")
+                assetReader.cancelReading()
+                throw NSError(domain: "AudioConverter", code: 11, userInfo: [NSLocalizedDescriptionKey: "Failed to start asset writer"])
+            }
+        }
+
+        NSLog("[WAVConversion] Starting writer session at source time zero")
+        assetWriter.startSession(atSourceTime: .zero)
+        NSLog("[WAVConversion] Writer session started")
+
+        let dispatchQueue = DispatchQueue(label: "com.ramancha.flutter_audio_toolkit.wav")
+        let semaphore = DispatchSemaphore(value: 0)
+        var conversionError: Error?
+        var hasFinished = false  // Track whether we've already finished
+
+        // Process samples
+        NSLog("[WAVConversion] Requesting media data processing on dispatch queue")
+        var samplesProcessed = 0
+        writerInput.requestMediaDataWhenReady(on: dispatchQueue) {
+            NSLog("[WAVConversion] Media data processing callback started")
+
+            // Prevent callback from executing after we've already finished
+            guard !hasFinished else {
+                NSLog("[WAVConversion] Callback invoked after completion, ignoring")
+                return
+            }
+
+            while writerInput.isReadyForMoreMediaData {
+                if let sampleBuffer = readerOutput.copyNextSampleBuffer() {
+                    samplesProcessed += 1
+                    if samplesProcessed % 100 == 0 {
+                        NSLog("[WAVConversion] Processed \(samplesProcessed) sample buffers")
+                    }
+
+                    if !writerInput.append(sampleBuffer) {
+                        NSLog("[WAVConversion] ERROR: Failed to append sample buffer at sample \(samplesProcessed)")
+                        if let error = assetWriter.error {
+                            NSLog("[WAVConversion] ERROR: Writer error: \(error)")
+                        }
+                        conversionError = NSError(domain: "AudioConverter", code: 4, userInfo: [
+                            NSLocalizedDescriptionKey: "Failed to append sample buffer"
+                        ])
+                        assetReader.cancelReading()
+                        hasFinished = true
+                        break
+                    }
+                } else {
+                    // End of samples
+                    NSLog("[WAVConversion] Reached end of samples. Total samples processed: \(samplesProcessed)")
+                    writerInput.markAsFinished()
+                    NSLog("[WAVConversion] Writer input marked as finished")
+                    hasFinished = true
+                    break
+                }
+            }
+
+            // Only signal if we've finished processing
+            if hasFinished {
+                // Check reader status
+                NSLog("[WAVConversion] Checking reader status: \(assetReader.status.rawValue)")
+                if assetReader.status == .failed {
+                    NSLog("[WAVConversion] ERROR: Asset reader failed")
+                    if let error = assetReader.error {
+                        NSLog("[WAVConversion] ERROR: Reader error: \(error)")
+                    }
+                    conversionError = assetReader.error
+                }
+
+                NSLog("[WAVConversion] Signaling semaphore")
+                semaphore.signal()
+            }
+        }
+
+        NSLog("[WAVConversion] Waiting for sample processing to complete")
+        semaphore.wait()
+        NSLog("[WAVConversion] Sample processing completed")
+
+        // Finish writing
+        if let error = conversionError {
+            NSLog("[WAVConversion] ERROR: Conversion error detected, canceling writer: \(error)")
+            assetWriter.cancelWriting()
+            throw error
+        }
+
+        NSLog("[WAVConversion] Finishing asset writer")
+        let finishSemaphore = DispatchSemaphore(value: 0)
+        assetWriter.finishWriting {
+            NSLog("[WAVConversion] Asset writer finish writing callback - status: \(assetWriter.status.rawValue)")
+            if let error = assetWriter.error {
+                NSLog("[WAVConversion] Asset writer error in finish callback: \(error)")
+            }
+            finishSemaphore.signal()
+        }
+        finishSemaphore.wait()
+        NSLog("[WAVConversion] Asset writer finished")
+
+        if assetWriter.status == .failed {
+            NSLog("[WAVConversion] ERROR: Asset writer failed")
+            let error = assetWriter.error ?? NSError(domain: "AudioConverter", code: 5, userInfo: [
+                NSLocalizedDescriptionKey: "WAV export failed"
+            ])
+            NSLog("[WAVConversion] ERROR: \(error)")
+            throw error
+        }
+
+        // Get duration
+        NSLog("[WAVConversion] Getting asset duration")
+        let durationMs = Int(CMTimeGetSeconds(asset.duration) * 1000)
+        NSLog("[WAVConversion] Duration: \(durationMs) ms")
+
+        // Verify output file
+        NSLog("[WAVConversion] Validating WAV output file")
+        try validateWavFile(at: outputURL)
+        NSLog("[WAVConversion] WAV file validation passed")
+
+        let result: [String: Any] = [
+            "outputPath": outputURL.path,
+            "durationMs": durationMs,
+            "bitRate": 0, // WAV is lossless, no bitrate concept
+            "sampleRate": sampleRate
+        ]
+
+        NSLog("[WAVConversion] convertToWav completed successfully")
+        NSLog("[WAVConversion] Result: \(result)")
+        return result
+    }
+
+    /**
+     * Validates WAV file by checking RIFF header
+     */
+    private func validateWavFile(at url: URL) throws {
+        NSLog("[WAVValidation] Starting WAV file validation for: \(url.path)")
+
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            NSLog("[WAVValidation] ERROR: WAV output file was not created")
+            throw NSError(domain: "AudioConverter", code: 6, userInfo: [
+                NSLocalizedDescriptionKey: "WAV output file was not created"
+            ])
+        }
+        NSLog("[WAVValidation] File exists")
+
+        let fileAttributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        let fileSize = fileAttributes[.size] as? UInt64 ?? 0
+        NSLog("[WAVValidation] File size: \(fileSize) bytes")
+
+        guard fileSize > 100 else {
+            NSLog("[WAVValidation] ERROR: WAV file is too small (\(fileSize) bytes)")
+            throw NSError(domain: "AudioConverter", code: 7, userInfo: [
+                NSLocalizedDescriptionKey: "WAV file is too small (\(fileSize) bytes) - may be invalid"
+            ])
+        }
+
+        // Verify RIFF header
+        NSLog("[WAVValidation] Opening file for reading header")
+        let fileHandle = try FileHandle(forReadingFrom: url)
+        defer { try? fileHandle.close() }
+
+        NSLog("[WAVValidation] Reading first 12 bytes for RIFF/WAVE header")
+        guard let headerData = try fileHandle.read(upToCount: 12), headerData.count == 12 else {
+            NSLog("[WAVValidation] ERROR: Unable to read WAV header")
+            throw NSError(domain: "AudioConverter", code: 8, userInfo: [
+                NSLocalizedDescriptionKey: "Unable to read WAV header"
+            ])
+        }
+
+        let riffMagic = String(data: headerData.subdata(in: 0..<4), encoding: .ascii)
+        let waveMagic = String(data: headerData.subdata(in: 8..<12), encoding: .ascii)
+        NSLog("[WAVValidation] Header magic values - RIFF: '\(riffMagic ?? "nil")', WAVE: '\(waveMagic ?? "nil")'")
+
+        guard riffMagic == "RIFF" && waveMagic == "WAVE" else {
+            NSLog("[WAVValidation] ERROR: Invalid WAV file header (expected RIFF/WAVE)")
+            throw NSError(domain: "AudioConverter", code: 9, userInfo: [
+                NSLocalizedDescriptionKey: "Invalid WAV file header (expected RIFF/WAVE)"
+            ])
+        }
+
+        NSLog("[WAVValidation] WAV file validation passed: \(url.path) (\(fileSize) bytes)")
+    }
+
     private func trimAudioFile(inputPath: String, outputPath: String, startTimeMs: Int, endTimeMs: Int, format: String, bitRate: Int, sampleRate: Int) throws -> [String: Any] {
         let inputURL = URL(fileURLWithPath: inputPath)
         let outputURL = URL(fileURLWithPath: outputPath)

@@ -14,6 +14,7 @@ import io.flutter.plugin.common.MethodChannel.MethodCallHandler
 import io.flutter.plugin.common.MethodChannel.Result
 import kotlinx.coroutines.*
 import java.io.File
+import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.ByteBuffer
 import kotlin.math.*
@@ -119,12 +120,17 @@ class FlutterAudioToolkitPlugin: FlutterPlugin, MethodCallHandler {
     ): Map<String, Any?> = withContext(Dispatchers.IO) {
         
         Log.d(TAG, "Converting audio file: $inputPath -> $outputPath, format: $format")
-        
+
         // Handle copy format with lossless copying
         if (format.lowercase() == "copy") {
             return@withContext convertAudioLossless(inputPath, outputPath)
         }
-        
+
+        // Handle WAV format with direct PCM writing
+        if (format.lowercase() == "wav") {
+            return@withContext convertToWav(inputPath, outputPath, sampleRate)
+        }
+
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         var encoder: MediaCodec? = null  
@@ -302,6 +308,314 @@ class FlutterAudioToolkitPlugin: FlutterPlugin, MethodCallHandler {
                 throw IOException("Conversion output file was not created: $outputPath")
             }
         }
+    }
+
+    /**
+     * Converts audio to WAV format with mono PCM output
+     */
+    private suspend fun convertToWav(
+        inputPath: String,
+        outputPath: String,
+        sampleRate: Int
+    ): Map<String, Any?> = withContext(Dispatchers.IO) {
+        val extractor = MediaExtractor()
+        var decoder: MediaCodec? = null
+        var outputStream: FileOutputStream? = null
+
+        try {
+            // Setup extractor
+            extractor.setDataSource(inputPath)
+            Log.d(TAG, "WAV conversion: Setting data source: $inputPath")
+
+            // Find audio track
+            var audioTrackIndex = -1
+            for (i in 0 until extractor.trackCount) {
+                val format = extractor.getTrackFormat(i)
+                val mime = format.getString(MediaFormat.KEY_MIME) ?: ""
+                if (mime.startsWith("audio/")) {
+                    audioTrackIndex = i
+                    Log.d(TAG, "WAV conversion: Found audio track at index $i")
+                    break
+                }
+            }
+
+            if (audioTrackIndex == -1) {
+                throw IOException("No audio track found in input file")
+            }
+
+            val inputFormat = extractor.getTrackFormat(audioTrackIndex)
+            extractor.selectTrack(audioTrackIndex)
+
+            // Get input characteristics
+            val inputChannels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+            val inputSampleRate = if (inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) {
+                inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            } else {
+                sampleRate
+            }
+
+            // WAV output is always MONO
+            val outputChannels = 1
+            val outputSampleRate = if (inputSampleRate in 8000..96000) inputSampleRate else sampleRate
+
+            Log.d(TAG, "WAV conversion - Input: $inputChannels channels @ $inputSampleRate Hz")
+            Log.d(TAG, "WAV conversion - Output: $outputChannels channel @ $outputSampleRate Hz (MONO)")
+
+            // Create decoder
+            val inputMime = inputFormat.getString(MediaFormat.KEY_MIME) ?: ""
+            decoder = MediaCodec.createDecoderByType(inputMime)
+            decoder.configure(inputFormat, null, null, 0)
+            decoder.start()
+
+            // Create output file with directory structure
+            File(outputPath).parentFile?.mkdirs()
+            outputStream = FileOutputStream(outputPath)
+
+            // Process audio and write WAV
+            processAudioToWav(
+                extractor,
+                decoder,
+                outputStream,
+                inputFormat,
+                inputChannels,
+                outputChannels,
+                outputSampleRate
+            )
+
+            Log.d(TAG, "WAV conversion completed successfully")
+
+            // Return result map
+            mapOf(
+                "outputPath" to outputPath,
+                "durationMs" to (inputFormat.getLong(MediaFormat.KEY_DURATION) / 1000).toInt(),
+                "bitRate" to 0, // WAV is lossless, no bitrate concept
+                "sampleRate" to outputSampleRate
+            )
+
+        } finally {
+            decoder?.let {
+                try {
+                    it.stop()
+                } catch (e: IllegalStateException) {
+                    Log.d(TAG, "Decoder already stopped")
+                }
+                it.release()
+            }
+            try {
+                extractor.release()
+            } catch (e: Exception) {
+                Log.e(TAG, "Error releasing extractor", e)
+            }
+            outputStream?.close()
+
+            // Verify output file
+            val outputFile = File(outputPath)
+            if (outputFile.exists()) {
+                Log.d(TAG, "WAV file created: $outputPath (${outputFile.length()} bytes)")
+            } else {
+                throw IOException("WAV output file was not created: $outputPath")
+            }
+        }
+    }
+
+    /**
+     * Processes audio data to WAV format by extracting PCM and downmixing to mono
+     */
+    private suspend fun processAudioToWav(
+        extractor: MediaExtractor,
+        decoder: MediaCodec,
+        outputStream: FileOutputStream,
+        inputFormat: MediaFormat,
+        inputChannels: Int,
+        outputChannels: Int,
+        sampleRate: Int
+    ) = withContext(Dispatchers.IO) {
+
+        val decoderBufferInfo = MediaCodec.BufferInfo()
+        var decoderDone = false
+
+        val inputDurationUs = inputFormat.getLong(MediaFormat.KEY_DURATION)
+        val durationMs = (inputDurationUs / 1000).toInt()
+
+        // Temporary buffer for collecting PCM data
+        val pcmDataList = mutableListOf<ByteArray>()
+        var totalPcmBytes = 0
+
+        Log.d(TAG, "WAV processing: Starting PCM extraction (duration: ${durationMs}ms)")
+
+        // Processing loop - extract PCM from decoder
+        while (!decoderDone) {
+            // Feed input to decoder
+            val inputIndex = decoder.dequeueInputBuffer(1000L)
+            if (inputIndex >= 0) {
+                val inputBuffer = decoder.getInputBuffer(inputIndex)
+                if (inputBuffer != null) {
+                    val sampleSize = extractor.readSampleData(inputBuffer, 0)
+                    if (sampleSize < 0) {
+                        decoder.queueInputBuffer(inputIndex, 0, 0, 0L, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                        Log.d(TAG, "WAV processing: End of input stream")
+                    } else {
+                        val presentationTimeUs = extractor.sampleTime
+                        decoder.queueInputBuffer(inputIndex, 0, sampleSize, presentationTimeUs, 0)
+                        extractor.advance()
+                    }
+                }
+            }
+
+            // Get PCM output from decoder
+            val outputIndex = decoder.dequeueOutputBuffer(decoderBufferInfo, 1000L)
+            when (outputIndex) {
+                MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    val newFormat = decoder.outputFormat
+                    Log.d(TAG, "WAV processing: Decoder output format: $newFormat")
+                }
+                MediaCodec.INFO_TRY_AGAIN_LATER -> {
+                    // No output yet
+                }
+                else -> {
+                    if (outputIndex >= 0) {
+                        val outputBuffer = decoder.getOutputBuffer(outputIndex)
+
+                        if (decoderBufferInfo.size > 0 && outputBuffer != null) {
+                            // Extract PCM data
+                            val pcmData = ByteArray(decoderBufferInfo.size)
+                            outputBuffer.position(decoderBufferInfo.offset)
+                            outputBuffer.limit(decoderBufferInfo.offset + decoderBufferInfo.size)
+                            outputBuffer.get(pcmData)
+
+                            // Downmix if needed
+                            val processedPcm = if (inputChannels > 1 && outputChannels == 1) {
+                                downmixToMono(pcmData, inputChannels)
+                            } else {
+                                pcmData
+                            }
+
+                            pcmDataList.add(processedPcm)
+                            totalPcmBytes += processedPcm.size
+                        }
+
+                        decoder.releaseOutputBuffer(outputIndex, false)
+
+                        if ((decoderBufferInfo.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                            Log.d(TAG, "WAV processing: Decoder reached EOS")
+                            decoderDone = true
+                        }
+                    }
+                }
+            }
+        }
+
+        Log.d(TAG, "WAV processing: Extracted $totalPcmBytes bytes of PCM data")
+
+        // Write WAV file
+        writeWavFile(outputStream, pcmDataList, totalPcmBytes, sampleRate, outputChannels)
+    }
+
+    /**
+     * Downmix stereo/multi-channel PCM to mono by averaging channels.
+     * Assumes 16-bit signed little-endian PCM (PCM_s16le).
+     */
+    private fun downmixToMono(pcmData: ByteArray, inputChannels: Int): ByteArray {
+        if (inputChannels == 1) return pcmData
+
+        val samplesPerChannel = pcmData.size / (2 * inputChannels) // 2 bytes per 16-bit sample
+        val monoData = ByteArray(samplesPerChannel * 2)
+
+        for (i in 0 until samplesPerChannel) {
+            var sum = 0
+
+            // Read all channels for this sample and average
+            for (ch in 0 until inputChannels) {
+                val offset = (i * inputChannels + ch) * 2
+                // Read 16-bit signed little-endian
+                val sample = (pcmData[offset].toInt() and 0xFF) or
+                            (pcmData[offset + 1].toInt() shl 8)
+                // Convert to signed
+                val signedSample = if (sample > 32767) sample - 65536 else sample
+                sum += signedSample
+            }
+
+            // Average and convert back to 16-bit
+            val avgSample = (sum / inputChannels).toShort()
+
+            // Write as little-endian
+            val monoOffset = i * 2
+            monoData[monoOffset] = (avgSample.toInt() and 0xFF).toByte()
+            monoData[monoOffset + 1] = (avgSample.toInt() shr 8 and 0xFF).toByte()
+        }
+
+        Log.d(TAG, "Downmixed $inputChannels channels to mono: ${pcmData.size} -> ${monoData.size} bytes")
+        return monoData
+    }
+
+    /**
+     * Write WAV file with RIFF header and PCM data.
+     * Format: Linear PCM, 16-bit signed little-endian, mono.
+     */
+    private fun writeWavFile(
+        outputStream: FileOutputStream,
+        pcmDataList: List<ByteArray>,
+        totalPcmBytes: Int,
+        sampleRate: Int,
+        channels: Int
+    ) {
+        val bitsPerSample = 16
+        val byteRate = sampleRate * channels * bitsPerSample / 8
+        val blockAlign = channels * bitsPerSample / 8
+        val dataSize = totalPcmBytes
+        val riffSize = 36 + dataSize // Total size - 8 bytes
+
+        Log.d(TAG, "Writing WAV header: $sampleRate Hz, $channels channel(s), $bitsPerSample-bit")
+        Log.d(TAG, "WAV data size: $dataSize bytes, total RIFF size: ${riffSize + 8} bytes")
+
+        // RIFF header
+        outputStream.write("RIFF".toByteArray(Charsets.US_ASCII))
+        outputStream.write(intToLittleEndian(riffSize))
+        outputStream.write("WAVE".toByteArray(Charsets.US_ASCII))
+
+        // fmt chunk
+        outputStream.write("fmt ".toByteArray(Charsets.US_ASCII))
+        outputStream.write(intToLittleEndian(16)) // fmt chunk size
+        outputStream.write(shortToLittleEndian(1)) // PCM format
+        outputStream.write(shortToLittleEndian(channels))
+        outputStream.write(intToLittleEndian(sampleRate))
+        outputStream.write(intToLittleEndian(byteRate))
+        outputStream.write(shortToLittleEndian(blockAlign))
+        outputStream.write(shortToLittleEndian(bitsPerSample))
+
+        // data chunk
+        outputStream.write("data".toByteArray(Charsets.US_ASCII))
+        outputStream.write(intToLittleEndian(dataSize))
+
+        // Write PCM data
+        for (pcmData in pcmDataList) {
+            outputStream.write(pcmData)
+        }
+
+        outputStream.flush()
+        Log.d(TAG, "WAV file written successfully")
+    }
+
+    /**
+     * Convert int to 4-byte little-endian
+     */
+    private fun intToLittleEndian(value: Int): ByteArray {
+        return byteArrayOf(
+            (value and 0xFF).toByte(),
+            (value shr 8 and 0xFF).toByte(),
+            (value shr 16 and 0xFF).toByte(),
+            (value shr 24 and 0xFF).toByte()
+        )
+    }
+
+    /**
+     * Convert short to 2-byte little-endian
+     */
+    private fun shortToLittleEndian(value: Int): ByteArray {
+        return byteArrayOf(
+            (value and 0xFF).toByte(),
+            (value shr 8 and 0xFF).toByte()
+        )
     }
 
     private suspend fun processAudioData(

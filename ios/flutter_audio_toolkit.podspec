@@ -16,7 +16,7 @@ Supports converting audio files (mp3, wav, ogg) to AAC/M4A formats and extractin
   s.source           = { :path => '.' }
   s.source_files = 'Classes/**/*'
   s.dependency 'Flutter'
-  s.platform = :ios, '12.0'
+  s.platform = :ios, '13.4'
 
   # Add required frameworks
   s.frameworks = 'AVFoundation', 'AudioToolbox', 'CoreMedia', 'Accelerate'
